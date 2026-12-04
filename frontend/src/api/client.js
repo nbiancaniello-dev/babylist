@@ -1,5 +1,13 @@
 const TOKEN_STORAGE_KEY = "babylist_parent_token";
 
+export function resolveApiBase(env = import.meta.env) {
+  const explicitUrl = env?.VITE_API_BASE_URL?.trim();
+  if (explicitUrl) {
+    return explicitUrl.replace(/\/+$/, "");
+  }
+  return "";
+}
+
 export function getStoredToken() {
   return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
 }
@@ -24,7 +32,7 @@ async function request(path, { method = "GET", body, auth = false, isFormData = 
     }
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(`${resolveApiBase()}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { api, getStoredToken, setStoredToken } from "../api/client";
+import { api, getStoredToken, resolveApiBase, setStoredToken } from "../api/client";
 import {
   DEFAULT_LANGUAGE,
   SUPPORTED_LANGUAGES,
@@ -226,6 +226,11 @@ describe("api client", () => {
     expect(getStoredToken()).toBe("");
 
     await expect(api.updateSettings({})).rejects.toThrow("Field required");
+
+    expect(resolveApiBase({})).toBe("");
+    expect(resolveApiBase({ VITE_API_BASE_URL: "https://api.example.com///" })).toBe(
+      "https://api.example.com"
+    );
 
     const file = new File(["abc"], "photo.png", { type: "image/png" });
     const uploaded = await api.uploadImage(file);

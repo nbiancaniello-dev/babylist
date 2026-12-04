@@ -105,9 +105,10 @@ npm run build
 
 [`.circleci/config.yml`](.circleci/config.yml) runs `backend-tests` (`cimg/python:3.12`) and `frontend-tests` (`cimg/node:lts`) in parallel on every push, enforcing the **>= 80%** test coverage threshold on both suites, uploading JUnit/coverage reports, and verifying `npm run build`.
 
-## Connecting AWS S3, AWS SES, Gmail SMTP & PostgreSQL / RDS
+## Connecting AWS S3, AWS SES, Gmail SMTP & Deploying 100% on AWS
 
-See the complete step-by-step guide in **[`docs/AWS_SETUP.md`](docs/AWS_SETUP.md)** for S3 bucket policies / CloudFront OAC, SES domain/email verification (Sandbox vs. Production Access), **Gmail SMTP Setup (No Domain Required)**, the exact least-privilege IAM policy JSON, and verification steps.
+- **100% AWS Deployment (Amplify + App Runner + RDS + S3/CloudFront)**: Follow **[`docs/AWS_DEPLOY.md`](docs/AWS_DEPLOY.md)** for step-by-step instructions using [`amplify.yml`](amplify.yml) and [`backend/apprunner.yaml`](backend/apprunner.yaml).
+- **AWS S3, CloudFront, IAM & Gmail SMTP Setup**: See **[`docs/AWS_SETUP.md`](docs/AWS_SETUP.md)** for S3 bucket policies / CloudFront OAC, SES domain/email verification, **Gmail SMTP Setup (No Domain Required)**, the exact least-privilege IAM policy JSON, and verification steps.
 
 ### Gmail SMTP Setup (No Domain Required)
 

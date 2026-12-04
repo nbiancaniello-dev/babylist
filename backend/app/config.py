@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = ""
     jwt_expire_hours: int = 168
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
 
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
