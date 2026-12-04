@@ -1,0 +1,17 @@
+.venv/
+backend/.venv/
+backend/.env
+.env
+backend/*.db
+backend/uploads/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.coverage
+coverage.xml
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+test-results/
+.DS_Store

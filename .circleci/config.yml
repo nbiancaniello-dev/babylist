@@ -1,0 +1,64 @@
+version: 2.1
+
+jobs:
+  backend-tests:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - v1-pip-{{ checksum "backend/requirements.txt" }}
+            - v1-pip-
+      - run:
+          name: Install backend dependencies
+          command: |
+            python -m pip install --upgrade pip
+            pip install -r backend/requirements.txt
+      - save_cache:
+          key: v1-pip-{{ checksum "backend/requirements.txt" }}
+          paths:
+            - ~/.cache/pip
+            - ~/.local
+      - run:
+          name: Run backend tests with >= 80% coverage
+          command: |
+            mkdir -p test-results/backend
+            cd backend && pytest tests -v --junitxml=../test-results/backend/junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../test-results/backend/coverage.xml --cov-fail-under=80
+      - store_test_results:
+          path: test-results
+      - store_artifacts:
+          path: test-results/backend
+          destination: backend-test-results
+
+  frontend-tests:
+    docker:
+      - image: cimg/node:lts
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - v1-npm-{{ checksum "frontend/package-lock.json" }}
+            - v1-npm-
+      - run:
+          name: Install frontend dependencies
+          command: cd frontend && npm ci
+      - save_cache:
+          key: v1-npm-{{ checksum "frontend/package-lock.json" }}
+          paths:
+            - frontend/node_modules
+      - run:
+          name: Run frontend tests with >= 80% coverage
+          command: cd frontend && npm run test:coverage
+      - run:
+          name: Build frontend production bundle
+          command: cd frontend && npm run build
+      - store_artifacts:
+          path: frontend/coverage
+          destination: frontend-coverage
+
+workflows:
+  build-and-test:
+    jobs:
+      - backend-tests
+      - frontend-tests
