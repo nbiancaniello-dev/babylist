@@ -1,4 +1,6 @@
 fastapi>=0.115.0
+# Pin <1.46.0 to avoid FastAPI ASGI telemetry get_logger() TypeError with opentelemetry-api 1.46.0
+opentelemetry-api>=1.44.0,<1.46.0
 uvicorn[standard]>=0.32.0
 sqlalchemy>=2.0.36
 pydantic-settings>=2.6.0

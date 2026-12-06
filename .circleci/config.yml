@@ -8,28 +8,31 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - v1-pip-{{ checksum "backend/requirements.txt" }}
-            - v1-pip-
+            - v2-pip-{{ checksum "backend/requirements.txt" }}
+            - v2-pip-
       - run:
           name: Install backend dependencies
           command: |
             python -m pip install --upgrade pip
             pip install -r backend/requirements.txt
       - save_cache:
-          key: v1-pip-{{ checksum "backend/requirements.txt" }}
+          key: v2-pip-{{ checksum "backend/requirements.txt" }}
           paths:
             - ~/.cache/pip
             - ~/.local
       - run:
           name: Run backend tests with >= 80% coverage
           command: |
-            mkdir -p test-results/backend
-            cd backend && pytest tests -v --junitxml=../test-results/backend/junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../test-results/backend/coverage.xml --cov-fail-under=80
+            mkdir -p test-results/backend coverage-results/backend
+            cd backend && pytest tests -v --junitxml=../test-results/backend/junit.xml --cov=app --cov-report=term-missing --cov-report=xml:../coverage-results/backend/coverage.xml --cov-fail-under=80
       - store_test_results:
           path: test-results
       - store_artifacts:
           path: test-results/backend
           destination: backend-test-results
+      - store_artifacts:
+          path: coverage-results/backend
+          destination: backend-coverage
 
   frontend-tests:
     docker:
@@ -57,8 +60,281 @@ jobs:
           path: frontend/coverage
           destination: frontend-coverage
 
+  # Deploy backend (Amazon ECS Express Mode via ECR from backend/Dockerfile) and
+  # frontend (AWS Amplify Hosting from root amplify.yml) after tests pass on `main`.
+  #
+  # Required CircleCI Project Settings -> Environment Variables:
+  #   - AWS_ACCESS_KEY_ID       (required to enable deploy; IAM key with ECR push, ECS Express Mode describe/update, ECS describe-services, and Amplify start/get-job permissions)
+  #   - AWS_SECRET_ACCESS_KEY   (required to enable deploy)
+  #   - AWS_REGION              (optional; defaults to us-east-2)
+  #   - ECS_EXPRESS_SERVICE_ARN (required if deploying backend) ARN of the ECS Express Mode service (e.g. babylist-backend-dc27)
+  #   - ECR_REPOSITORY_URI      (optional; if omitted, derived from the service's current primaryContainer.image)
+  #   - AMPLIFY_APP_ID          (required if deploying frontend) ID of the Amplify Hosting app
+  #   - AMPLIFY_BRANCH          (optional; defaults to ${CIRCLE_BRANCH:-main})
+  # (When AWS credentials are set, at least one of ECS_EXPRESS_SERVICE_ARN or AMPLIFY_APP_ID must be set.)
+  #
+  # Note: When using CircleCI `deploy-aws` as the release gate, disable Amplify
+  # branch auto-build in the AWS Console to avoid concurrent job conflicts.
+  deploy-aws:
+    docker:
+      - image: cimg/python:3.12
+    steps:
+      - checkout
+      - setup_remote_docker:
+          docker_layer_caching: false
+      - run:
+          name: Check AWS deployment configuration
+          command: |
+            set -euo pipefail
+            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+              echo "NOTICE: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set in CircleCI Project Settings; skipping AWS deployment."
+              echo "To enable automated deployments, add these environment variables in CircleCI Project Settings:"
+              echo "  - AWS_ACCESS_KEY_ID"
+              echo "  - AWS_SECRET_ACCESS_KEY"
+              echo "  - AWS_REGION (optional, defaults to us-east-2)"
+              echo "  - ECS_EXPRESS_SERVICE_ARN (ARN of the ECS Express Mode backend service)"
+              echo "  - ECR_REPOSITORY_URI (optional; derived from primaryContainer.image if omitted)"
+              echo "  - AMPLIFY_APP_ID (ID of the Amplify Hosting app)"
+              echo "  - AMPLIFY_BRANCH (optional, defaults to \${CIRCLE_BRANCH:-main})"
+              touch /tmp/skip_aws_deploy
+              exit 0
+            fi
+
+            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+              echo "ERROR: Both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set when configuring AWS deployment."
+              exit 1
+            fi
+
+            if [ -z "${ECS_EXPRESS_SERVICE_ARN:-}" ] && [ -z "${AMPLIFY_APP_ID:-}" ]; then
+              echo "ERROR: At least one of ECS_EXPRESS_SERVICE_ARN or AMPLIFY_APP_ID must be set when AWS credentials are configured."
+              exit 1
+            fi
+      - run:
+          name: Install AWS CLI v2
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ]; then
+              echo "Skipping AWS CLI v2 installation because AWS credentials are not configured."
+              exit 0
+            fi
+            if ! command -v aws >/dev/null 2>&1; then
+              curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+              unzip -q /tmp/awscliv2.zip -d /tmp
+              sudo /tmp/aws/install --update
+              rm -rf /tmp/aws /tmp/awscliv2.zip
+            fi
+            aws --version
+      - run:
+          name: Verify AWS caller identity
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ]; then
+              echo "Skipping AWS caller identity check because AWS credentials are not configured."
+              exit 0
+            fi
+            AWS_REGION="${AWS_REGION:-us-east-2}"
+            echo "Verifying AWS caller identity in region ${AWS_REGION}..."
+            aws sts get-caller-identity --region "$AWS_REGION" --output json
+      - run:
+          name: Build and push backend image to ECR
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ] || [ -z "${ECS_EXPRESS_SERVICE_ARN:-}" ]; then
+              echo "Skipping ECR build and push."
+              exit 0
+            fi
+
+            AWS_REGION="${AWS_REGION:-us-east-2}"
+            echo "Describing ECS Express Mode service ${ECS_EXPRESS_SERVICE_ARN}..."
+            aws ecs describe-express-gateway-service \
+              --service-arn "$ECS_EXPRESS_SERVICE_ARN" \
+              --region "$AWS_REGION" \
+              --output json > /tmp/express-service.json
+
+            python3 - \<<'PY'
+            import json, os, shlex, sys
+            data = json.load(open("/tmp/express-service.json", encoding="utf-8"))
+            svc = data.get("service") or {}
+            cluster = svc.get("cluster") or ""
+            cfgs = svc.get("activeConfigurations") or []
+            if not cluster or not cfgs:
+                sys.exit("ERROR: Missing cluster or activeConfigurations.")
+            pc = dict(cfgs[0].get("primaryContainer") or {})
+            cur = pc.get("image") or ""
+            repo = (os.environ.get("ECR_REPOSITORY_URI") or "").strip()
+            if not repo:
+                if not cur:
+                    sys.exit("ERROR: ECR_REPOSITORY_URI unset and primaryContainer.image empty.")
+                no_dig = cur.split("@", 1)[0]
+                repo = no_dig[:no_dig.rfind(":")] if no_dig.rfind(":") > no_dig.rfind("/") else no_dig
+            reg = repo.split("/", 1)[0]
+            tag = (os.environ.get("CIRCLE_SHA1") or "").strip() or "latest"
+            pc["image"] = f"{repo}:{tag}"
+            json.dump(pc, open("/tmp/primary-container.json", "w", encoding="utf-8"), indent=2)
+            with open("/tmp/ecs-deploy.env", "w", encoding="utf-8") as fh:
+                for k, v in [("ECS_CLUSTER", cluster), ("ECR_REPO_URI", repo), ("ECR_REGISTRY", reg), ("IMAGE_TAG", tag)]:
+                    fh.write(f"{k}={shlex.quote(v)}\n")
+            PY
+
+            source /tmp/ecs-deploy.env
+            aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+            docker build --platform linux/amd64 -t "${ECR_REPO_URI}:${IMAGE_TAG}" -t "${ECR_REPO_URI}:latest" backend
+            docker push "${ECR_REPO_URI}:${IMAGE_TAG}"
+            docker push "${ECR_REPO_URI}:latest"
+      - run:
+          name: Update ECS Express Mode service and wait for rollout
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ] || [ -z "${ECS_EXPRESS_SERVICE_ARN:-}" ]; then
+              echo "Skipping ECS Express Mode service update."
+              exit 0
+            fi
+
+            AWS_REGION="${AWS_REGION:-us-east-2}"
+            source /tmp/ecs-deploy.env
+            aws ecs update-express-gateway-service \
+              --service-arn "$ECS_EXPRESS_SERVICE_ARN" \
+              --primary-container "file:///tmp/primary-container.json" \
+              --region "$AWS_REGION" \
+              --output json > /tmp/ecs-update-result.json
+
+            for ATTEMPT in $(seq 1 60); do
+              aws ecs describe-services \
+                --cluster "$ECS_CLUSTER" \
+                --services "$ECS_EXPRESS_SERVICE_ARN" \
+                --region "$AWS_REGION" \
+                --output json > /tmp/ecs-service-status.json
+
+              STATUS_LINE=$(python3 - \<<'PY'
+            import json
+            data = json.load(open("/tmp/ecs-service-status.json", encoding="utf-8"))
+            svcs = data.get("services") or []
+            deps = svcs[0].get("deployments") or [] if svcs else []
+            pri = next((d for d in deps if d.get("status") == "PRIMARY"), None)
+            if not pri:
+                print("PENDING|0|0")
+            else:
+                print(f"{pri.get('rolloutState') or 'IN_PROGRESS'}|{int(pri.get('runningCount') or 0)}|{int(pri.get('desiredCount') or 0)}")
+            PY
+              )
+              ROLLOUT_STATE="${STATUS_LINE%%|*}"
+              REST="${STATUS_LINE#*|}"
+              RUNNING_COUNT="${REST%%|*}"
+              DESIRED_COUNT="${REST##*|}"
+              echo "Attempt ${ATTEMPT}/60: rolloutState=${ROLLOUT_STATE}, running=${RUNNING_COUNT}/${DESIRED_COUNT}"
+
+              if [ "$ROLLOUT_STATE" = "COMPLETED" ] && [ "$DESIRED_COUNT" -gt 0 ] && [ "$RUNNING_COUNT" -ge "$DESIRED_COUNT" ]; then
+                exit 0
+              fi
+              if [ "$ROLLOUT_STATE" = "FAILED" ]; then
+                echo "ERROR: ECS Express Mode rollout failed."
+                exit 1
+              fi
+              sleep 15
+            done
+            echo "ERROR: Timed out waiting for ECS Express Mode rollout to complete."
+            exit 1
+      - run:
+          name: Verify ECS Express Mode health endpoint
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ] || [ -z "${ECS_EXPRESS_SERVICE_ARN:-}" ]; then
+              echo "Skipping ECS Express Mode health check."
+              exit 0
+            fi
+
+            AWS_REGION="${AWS_REGION:-us-east-2}"
+            ENDPOINT=$(aws ecs describe-express-gateway-service \
+              --service-arn "$ECS_EXPRESS_SERVICE_ARN" \
+              --region "$AWS_REGION" \
+              --query 'service.activeConfigurations[0].ingressPaths[0].endpoint' \
+              --output text)
+            if [ -n "$ENDPOINT" ] && [ "$ENDPOINT" != "None" ]; then
+              HEALTH_URL="${ENDPOINT%/}/api/health"
+              echo "Verifying ECS Express Mode health endpoint: ${HEALTH_URL}"
+              for i in $(seq 1 6); do
+                HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 "$HEALTH_URL" || echo "000")
+                echo "Health check attempt ${i}/6: HTTP ${HTTP_CODE}"
+                if [ "$HTTP_CODE" = "200" ]; then
+                  echo "ECS Express Mode health check passed (HTTP 200)."
+                  exit 0
+                fi
+                sleep 5
+              done
+              echo "ERROR: ECS Express Mode health check failed at ${HEALTH_URL}."
+              exit 1
+            fi
+      - run:
+          name: Deploy frontend to AWS Amplify Hosting
+          command: |
+            set -euo pipefail
+            if [ -f /tmp/skip_aws_deploy ] || [ -z "${AMPLIFY_APP_ID:-}" ]; then
+              echo "Skipping Amplify deployment."
+              exit 0
+            fi
+
+            AWS_REGION="${AWS_REGION:-us-east-2}"
+            AMPLIFY_BRANCH="${AMPLIFY_BRANCH:-${CIRCLE_BRANCH:-main}}"
+            echo "Starting Amplify RELEASE job for app ${AMPLIFY_APP_ID} on branch ${AMPLIFY_BRANCH}..."
+
+            JOB_ID=$(aws amplify start-job \
+              --app-id "$AMPLIFY_APP_ID" \
+              --branch-name "$AMPLIFY_BRANCH" \
+              --job-type RELEASE \
+              --region "$AWS_REGION" \
+              --query 'jobSummary.jobId' \
+              --output text)
+
+            if [ -z "$JOB_ID" ] || [ "$JOB_ID" = "None" ]; then
+              echo "ERROR: Failed to obtain jobId from aws amplify start-job."
+              exit 1
+            fi
+            echo "Amplify job started (jobId: ${JOB_ID})."
+
+            MAX_ATTEMPTS=60
+            SLEEP_SECONDS=15
+            ATTEMPT=1
+            JOB_STATUS="PENDING"
+            while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+              JOB_STATUS=$(aws amplify get-job \
+                --app-id "$AMPLIFY_APP_ID" \
+                --branch-name "$AMPLIFY_BRANCH" \
+                --job-id "$JOB_ID" \
+                --region "$AWS_REGION" \
+                --query 'job.summary.status' \
+                --output text)
+              echo "Attempt ${ATTEMPT}/${MAX_ATTEMPTS}: Amplify job ${JOB_ID} status = ${JOB_STATUS}"
+
+              case "$JOB_STATUS" in
+                SUCCEED)
+                  break
+                  ;;
+                FAILED|CANCELLED)
+                  echo "ERROR: Amplify deployment job ${JOB_ID} ended with status: ${JOB_STATUS}"
+                  exit 1
+                  ;;
+                *)
+                  sleep "$SLEEP_SECONDS"
+                  ;;
+              esac
+              ATTEMPT=$((ATTEMPT + 1))
+            done
+
+            if [ "$JOB_STATUS" != "SUCCEED" ]; then
+              echo "ERROR: Timed out waiting for Amplify job ${JOB_ID} to reach SUCCEED (last status: ${JOB_STATUS})."
+              exit 1
+            fi
+            echo "Amplify deployment succeeded (jobId: ${JOB_ID})."
+
 workflows:
   build-and-test:
     jobs:
       - backend-tests
       - frontend-tests
+      - deploy-aws:
+          requires:
+            - backend-tests
+            - frontend-tests
+          filters:
+            branches:
+              only: main
