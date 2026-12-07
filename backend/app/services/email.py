@@ -40,12 +40,13 @@ class EmailService:
         return "local"
 
     def _ses_client(self):
-        return boto3.client(
-            "ses",
-            aws_access_key_id=self.settings.aws_access_key_id.strip(),
-            aws_secret_access_key=self.settings.aws_secret_access_key.strip(),
-            region_name=self.settings.aws_region.strip() or "us-east-1",
-        )
+        kwargs = {
+            "region_name": self.settings.aws_region.strip() or "us-east-1",
+        }
+        if self.settings.has_explicit_aws_keys:
+            kwargs["aws_access_key_id"] = self.settings.aws_access_key_id.strip()
+            kwargs["aws_secret_access_key"] = self.settings.aws_secret_access_key.strip()
+        return boto3.client("ses", **kwargs)
 
     def _send_via_smtp(
         self,

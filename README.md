@@ -2,6 +2,9 @@
 
 A warm, shareable baby wishlist web app built with **Python + FastAPI**, **React + Vite**, **PostgreSQL**, **AWS S3**, and **AWS SES** (with automatic SQLite, local disk, and local dev OTP fallbacks until Docker/PostgreSQL or AWS credentials are configured).
 
+[![CircleCI](https://dl.circleci.com/status-badge/img/gh/nbiancaniello-dev/babylist/tree/main.svg?style=svg)](https://dl.circleci.com/status-badge/redirect/gh/nbiancaniello-dev/babylist/tree/main)
+
+
 ## Features
 
 - **Welcome Portal (`/`)**: Unauthenticated visitors land on a neutral portal with **Create a Baby Wishlist** (`/settings?mode=register`), **Sign In** (`/settings?mode=login`), and an `EN` / `ES` switcher — no baby details or wishlist items are fetched or exposed on `/`. Signed-in parents visiting `/` are automatically redirected to their `/b/<share_id>` page.

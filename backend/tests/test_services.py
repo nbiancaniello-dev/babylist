@@ -865,3 +865,54 @@ def test_email_service_smtp_errors_raise_email_delivery_error(monkeypatch):
     )
     with pytest.raises(EmailDeliveryError):
         ssl_service.send_otp_code("parent@example.com", "123456", "login", "Baby")
+
+
+def test_storage_service_iam_role_mode(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", raising=False)
+    monkeypatch.delenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", raising=False)
+
+    client_kwargs = []
+
+    class FakeS3Client:
+        def put_object(self, **_kwargs):
+            pass
+
+    def fake_boto(service_name, **kwargs):
+        client_kwargs.append((service_name, kwargs))
+        return FakeS3Client()
+
+    monkeypatch.setattr("app.services.storage.boto3.client", fake_boto)
+
+    no_creds_settings = Settings(
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        aws_use_iam_role=False,
+        s3_bucket_name="bucket",
+    )
+    assert StorageService(settings=no_creds_settings, uploads_dir=tmp_path).mode == "local"
+
+    flag_settings = Settings(
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        aws_use_iam_role=True,
+        aws_region="us-east-2",
+        s3_bucket_name="bucket",
+    )
+    flag_storage = StorageService(settings=flag_settings, uploads_dir=tmp_path)
+    assert flag_storage.mode == "s3"
+    stored = flag_storage.save_image(b"img", "image/png", ".png")
+    assert stored.backend == "s3"
+    assert client_kwargs[-1] == ("s3", {"region_name": "us-east-2"})
+
+    monkeypatch.setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/ecs-task")
+    ecs_env_settings = Settings(
+        aws_access_key_id="",
+        aws_secret_access_key="",
+        aws_use_iam_role=False,
+        aws_region="us-east-2",
+        s3_bucket_name="bucket",
+    )
+    ecs_storage = StorageService(settings=ecs_env_settings, uploads_dir=tmp_path)
+    assert ecs_storage.mode == "s3"
+    ecs_storage.save_image(b"img", "image/png", ".png")
+    assert client_kwargs[-1] == ("s3", {"region_name": "us-east-2"})

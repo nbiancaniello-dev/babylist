@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
 
     aws_access_key_id: str = ""
     aws_secret_access_key: str = ""
+    aws_use_iam_role: bool = False
     aws_region: str = "us-east-1"
     s3_bucket_name: str = ""
     s3_public_base_url: str = ""
@@ -51,22 +53,29 @@ class Settings(BaseSettings):
         return url
 
     @property
-    def is_s3_configured(self) -> bool:
-        """Return True when all required AWS S3 credentials and bucket name are provided."""
+    def has_explicit_aws_keys(self) -> bool:
+        """Return True when both static AWS access key ID and secret key are set."""
+        return bool(self.aws_access_key_id.strip() and self.aws_secret_access_key.strip())
+
+    @property
+    def has_aws_credentials(self) -> bool:
+        """Return True when explicit AWS keys or an ECS/IAM role credential source is available."""
         return bool(
-            self.aws_access_key_id.strip()
-            and self.aws_secret_access_key.strip()
-            and self.s3_bucket_name.strip()
+            self.has_explicit_aws_keys
+            or self.aws_use_iam_role
+            or os.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+            or os.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI")
         )
 
     @property
+    def is_s3_configured(self) -> bool:
+        """Return True when S3 bucket name and AWS credentials (keys or IAM role) are configured."""
+        return bool(self.s3_bucket_name.strip() and self.has_aws_credentials)
+
+    @property
     def is_ses_configured(self) -> bool:
-        """Return True when AWS credentials and verified SES sender email are provided."""
-        return bool(
-            self.aws_access_key_id.strip()
-            and self.aws_secret_access_key.strip()
-            and self.ses_from_email.strip()
-        )
+        """Return True when verified SES sender email and AWS credentials are configured."""
+        return bool(self.ses_from_email.strip() and self.has_aws_credentials)
 
     @property
     def is_smtp_configured(self) -> bool:

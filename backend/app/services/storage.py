@@ -31,10 +31,11 @@ class StorageService:
 
     def _s3_client(self):
         kwargs = {
-            "aws_access_key_id": self.settings.aws_access_key_id,
-            "aws_secret_access_key": self.settings.aws_secret_access_key,
-            "region_name": self.settings.aws_region,
+            "region_name": self.settings.aws_region.strip() or "us-east-1",
         }
+        if self.settings.has_explicit_aws_keys:
+            kwargs["aws_access_key_id"] = self.settings.aws_access_key_id
+            kwargs["aws_secret_access_key"] = self.settings.aws_secret_access_key
         if self.settings.s3_endpoint_url.strip():
             kwargs["endpoint_url"] = self.settings.s3_endpoint_url.strip()
         return boto3.client("s3", **kwargs)
